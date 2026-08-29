@@ -1,0 +1,61 @@
+Tvoja aktualizovaná tabuľka je podstatne presnejšia než predchádzajúce zhrnutia — ale predtým, než to spečatíme ako finálne rozhodnutie, musím opraviť dve veci, kde tabuľka mierne skresľuje, čo výskum skutočne hovorí. Toto je dôležité, lebo od toho sa odvíja, ktorý smer má prednosť.
+
+## Dve korekcie k tvojej tabuľke
+
+**1. Funding Rate Arbitráž — "Sharpe > 1.5" a "historicky najstabilnejší" potrebuje kontext.**
+
+Akademická práca, z ktorej to číslo pochádza, zistila dve dôležité veci, ktoré tabuľka nespomína:
+- Sharpe ~1.80 pochádza **prevažne z konvergencie ceny** (spot a futures sa opäť stretnú), nie z platieb funding rate, ako sa v odvetví bežne predpokladá. To mení tvoj model: nestačí len "otvor keď je funding vysoký a inkasuj", potrebuješ aj model na časovanie konvergencie.
+- Tá istá práca zistila, že **odchýlky sa v priebehu času zmenšujú, ako sa trh stáva efektívnejším** — čiže táto edge sa historicky zužuje s narastajúcou konkurenciou botov na Binance. "Zlatá baňa" je trochu silné slovo pre niečo, čo je vecne overené, ale postupne sa vyťažuje.
+- Prakticky: táto stratégia vyžaduje **dvojnásobný kapitál naraz** (marža na spot nákup + marža na futures short) a **nízko-latentnú súčasnú exekúciu oboch nôh** — ak jedna noha vyplní a druhá nie (napr. výpadok siete na tvojom RPi3), zostaneš s nekrytou smerovou pozíciou práve v momente najväčšej volatility. Riziko nie je "nízke" v zmysle prevádzkovej zložitosti, aj keď je nízke v zmysle trhového smeru.
+
+**2. LLM Meta-vrstva ako "tvrdý pozastavovač" má vlastné riziko, ktoré treba pomenovať.**
+
+LLM na spracovanie sentimentu/makra je legitímny, výskumne podložený smer (TradingAgents, ContestTrade). Ale "natvrdo pozastaví obchodovanie" znamená, že do systému vkladáš **ďalší bod zlyhania** — ak LLM halucinuje nesprávne vyhodnotenie režimu (čo LLM robia), môže buď zbytočne blokovať ziskové obdobia, alebo horšie, falošne upokojiť systém počas skutočnej krízy. LLM rozhodnutie potrebuje vlastný audit log a musí byť **len jeden zo vstupov do risk gate**, nie samostatný vypínač bez ďalšej validácie.
+
+Toto nie sú dôvody na zavrhnutie tvojich smerov — sú to podmienky, za ktorých majú zmysel.
+
+---
+
+## Finálne rozhodnutie
+
+Namiesto voľby "buď/alebo" medzi Smerom 1 a Smerom 2, odporúčam **sekvenčný postup s jasným poradím priorít**, pretože oba smery majú veľmi rozdielny pomer náročnosť/riziko/rýchlosť overenia:
+
+### Fáza A (teraz – 4-6 týždňov): Smer 1 ako MVP, zámerne zjednodušený
+
+Dôvod prečo ide prvý: má **najsilnejší nezávislý akademický dôkaz**, je **matematicky overiteľný bez tréningu neurónovej siete** (menej stupňov voľnosti na overfitting), a dá sa validovať rýchlo na testnete.
+
+Konkrétne kroky:
+1. Postav **len detekciu a meranie príležitosti** najprv — žiadne obchody. Sleduj funding rate naprieč pármi na Binance Futures, počítaj skutočný basis (spot-futures spread) v reálnom čase, zaznamenávaj do logu 2-4 týždne.
+2. Až keď máš dáta, over: koľko reálnych príležitostí (basis > transakčné náklady oboch nôh) sa objavilo, aká bola priemerná doba do konvergencie, aký bol skutočný slippage pri simultánnom vstupe.
+3. Definuj **hard risk limity nezávislé od stratégie**: max. veľkosť basis pozície, automatické uzavretie ak sa jedna noha nevyplní do X sekúnd, limit na súbežné páry.
+4. Až potom nasaď na testnet s reálnou (nie simulovanou) dvojnohou exekúciou.
+
+Toto ti dá **rýchlu, lacnú, nízkoriskovú validáciu**, či tvoja infraštruktúra (RPi3, API, latencia) vôbec zvládne súbežnú exekúciu — čo budeš aj tak potrebovať pre Smer 2.
+
+### Fáza B (paralelne, dlhší horizont): Smer 2 ako R&D track, nie produkčná linka
+
+Toto necháš bežať **na pozadí ako výskum**, nie ako niečo, čo nasadíš na kapitál skôr než prejde plnou validáciou:
+1. Prechod z diskrétneho PPO na spojitý SAC — začni na tom istom datasete, aby si mal priamy porovnávací základ.
+2. Každý output z EVO hyperoptu musí prejsť cez **PBO (probability of backtest overfitting) balík a Deflated Sharpe Ratio** ako povinnú bránu — žiadny model nejde ďalej bez tohto checkpointu, bez výnimky, aj keď vyzerá skvele.
+3. LLM meta-vrstvu pridaj **ako posledný krok**, až keď má samotný SAC agent overenú stabilitu bez nej. Priprav ju najprv ako poradný signál (loguje odporúčanie, neblokuje), a až po overení presnosti jej odporúčaní ju povýš na risk gate.
+
+### Prečo nespájať hneď na začiatku
+
+Spojenie oboch systémov hneď zvyšuje počet premenných, ktoré môžu zlyhať naraz, a sťažuje diagnostiku ("nefunguje to, lebo SAC zle rozhoduje, alebo lebo LLM zle filtruje, alebo lebo funding noha zle vyplnila?"). Najprv over každý komponent izolovane, potom spájaj.
+
+---
+
+## Rozhodovacia tabuľka priorít
+
+| Priorita | Čo | Časový horizont | Kapitálové riziko počas vývoja |
+|---|---|---|---|
+| 1 | Funding rate monitoring (bez obchodovania) | 2-4 týždne | Nulové |
+| 2 | Funding arb na testnete, malý kapitál | 4-8 týždňov | Minimálne (testnet) |
+| 3 | SAC prechod + PBO/DSR bránu na existujúci pipeline | Paralelne, priebežne | Nulové (offline výskum) |
+| 4 | LLM meta-vrstva ako poradný (nie blokujúci) signál | Po overení SAC | Nulové |
+| 5 | Spojenie oboch systémov, LLM ako plnohodnotný risk gate | Po plnej validácii oboch | Nasadenie s malým reálnym kapitálom |
+
+Zahodenie copy-tradingu/"Grok bot" inšpirácie ako smeru ostáva v platnosti — na tom sa naša analýza nezmenila.
+
+Chceš, aby som ti pripravil konkrétnu implementáciu Fázy A (kód na monitoring funding rate a basis spreadu naprieč pármi na Binance Futures)?
